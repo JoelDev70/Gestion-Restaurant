@@ -17,31 +17,33 @@ class OrderDetailsDialog extends StatelessWidget {
       title: Text(order.number),
       content: SizedBox(
         width: 520,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('${order.type.label} • ${order.status.label}'),
-            if (order.tableNumber != null) Text('Table ${order.tableNumber}'),
-            const Divider(),
-            for (final line in order.lines)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(line.name),
-                subtitle: line.notes.isEmpty ? null : Text(line.notes),
-                trailing: Text(
-                  '${line.quantity} × ${formatMoney(line.unitPrice)}',
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('${order.type.label} • ${order.status.label}'),
+              if (order.tableNumber != null) Text('Table ${order.tableNumber}'),
+              const Divider(),
+              for (final line in order.lines)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(line.name),
+                  subtitle: line.notes.isEmpty ? null : Text(line.notes),
+                  trailing: Text(
+                    '${line.quantity} × ${formatMoney(line.unitPrice)}',
+                  ),
                 ),
+              const Divider(),
+              Text('Sous-total : ${formatMoney(order.totals.subtotal)}'),
+              Text('Réduction : ${formatMoney(order.totals.discountAmount)}'),
+              Text(
+                'Total : ${formatMoney(order.totals.total)}',
+                style: Theme.of(context).textTheme.titleMedium,
               ),
-            const Divider(),
-            Text('Sous-total : ${formatMoney(order.totals.subtotal)}'),
-            Text('Réduction : ${formatMoney(order.totals.discountAmount)}'),
-            Text(
-              'Total : ${formatMoney(order.totals.total)}',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            Text('Restant : ${formatMoney(order.totals.remaining)}'),
-          ],
+              Text('Restant : ${formatMoney(order.totals.remaining)}'),
+            ],
+          ),
         ),
       ),
       actions: [

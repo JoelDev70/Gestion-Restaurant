@@ -4,6 +4,7 @@ import '../core/security/password_hash.dart';
 import '../domain/enums.dart';
 import '../domain/models.dart';
 import '../domain/order_rules.dart';
+import '../domain/permissions.dart';
 import 'local/app_database.dart';
 
 class RestaurantRepository {
@@ -700,8 +701,17 @@ class RestaurantRepository {
             author.restaurantId != restaurantId)) {
       throw StateError('Vous ne pouvez pas commander auprès de ce restaurant.');
     }
-    if (author.role == UserRole.customer &&
-        type == OrderType.delivery &&
+    if (type == OrderType.dineIn && tableId == null) {
+      throw ArgumentError(
+        'Choisissez une table pour une commande sur place.',
+      );
+    }
+    if (type != OrderType.dineIn && tableId != null) {
+      throw ArgumentError(
+        'Une table ne peut être associée qu’à une commande sur place.',
+      );
+    }
+    if (type == OrderType.delivery &&
         deliveryAddress.trim().isEmpty) {
       throw ArgumentError('L’adresse de livraison est obligatoire.');
     }
@@ -719,6 +729,17 @@ class RestaurantRepository {
       throw ArgumentError('La quantité doit être supérieure à zéro.');
     }
     return db.transaction(() async {
+      if (tableId != null) {
+        final table = await (db.select(db.floorTables)..where(
+              (t) =>
+                  t.id.equals(tableId) &
+                  t.status.equals(TableStatus.free.name),
+            ))
+            .getSingleOrNull();
+        if (table == null) {
+          throw StateError('La table sélectionnée n’est plus libre.');
+        }
+      }
       final verifiedLines = <({int itemId, String name, double price})>[];
       for (final line in lines) {
         final item =
@@ -868,6 +889,28 @@ class RestaurantRepository {
             );
         await (db.update(db.staffUsers)..where((t) => t.id.equals(account.id)))
             .write(const StaffUsersCompanion(available: Value(true)));
+      }
+      if (status == OrderStatus.cancelled) {
+        if (order.tableId != null) {
+          await (db.update(
+            db.floorTables,
+          )..where((t) => t.id.equals(order.tableId!))).write(
+            FloorTablesCompanion(status: Value(TableStatus.free.name)),
+          );
+        }
+        if (from == OrderStatus.inDelivery) {
+          final assignment = await (db.select(
+            db.deliveryAssignments,
+          )..where((t) => t.orderId.equals(orderId))).getSingleOrNull();
+          if (assignment != null) {
+            await (db.update(db.staffUsers)
+                  ..where((t) => t.id.equals(assignment.courierId)))
+                .write(const StaffUsersCompanion(available: Value(true)));
+            await (db.delete(
+              db.deliveryAssignments,
+            )..where((t) => t.id.equals(assignment.id))).go();
+          }
+        }
       }
     });
   }
@@ -1060,12 +1103,27 @@ class RestaurantRepository {
     required double amount,
     required StaffAccount cashier,
   }) async {
-    if (amount <= 0 || amount > order.totals.remaining + 0.001) {
-      throw ArgumentError(
-        'Le montant doit être supérieur à zéro et ne pas dépasser le reste dû.',
-      );
+    final account = currentAccount;
+    if (account == null ||
+        account.id != cashier.id ||
+        !canUse(account.role, AppFeature.paymentsWrite)) {
+      throw StateError('Vous n’êtes pas autorisé à encaisser cette commande.');
     }
     await db.transaction(() async {
+      final currentOrder = await orderById(order.id);
+      if (currentOrder == null) {
+        throw StateError('Commande introuvable ou accès refusé.');
+      }
+      if (!OrderWorkflow.canTakePayment(currentOrder.status)) {
+        throw StateError('Cette commande ne peut pas être encaissée.');
+      }
+      if (!amount.isFinite ||
+          amount <= 0 ||
+          amount > currentOrder.totals.remaining + 0.001) {
+        throw ArgumentError(
+          'Le montant doit être supérieur à zéro et ne pas dépasser le reste dû.',
+        );
+      }
       final now = DateTime.now();
       await db
           .into(db.salePayments)
@@ -1089,8 +1147,8 @@ class RestaurantRepository {
             updatedAt: Value(DateTime.now()),
           ),
         );
-        if (order.tableId != null) {
-          await setTableStatus(order.tableId!, TableStatus.free);
+        if (refreshed.tableId != null) {
+          await setTableStatus(refreshed.tableId!, TableStatus.free);
         }
       }
     });

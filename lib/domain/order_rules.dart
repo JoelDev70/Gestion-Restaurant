@@ -95,7 +95,9 @@ class OrderWorkflow {
   static bool canEditLines(OrderStatus status) => status == OrderStatus.pending;
 
   static bool canTakePayment(OrderStatus status) =>
-      status == OrderStatus.ready || status == OrderStatus.served;
+      status == OrderStatus.ready ||
+      status == OrderStatus.served ||
+      status == OrderStatus.delivered;
 }
 
 class StockAlert {

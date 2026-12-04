@@ -420,6 +420,7 @@ class MainShell extends StatefulWidget {
 }
 
 class _MainShellState extends State<MainShell> {
+  final _scaffoldKey = GlobalKey<ScaffoldState>();
   int _index = 0;
   final _titles = <String, IconData>{
     'Tableau de bord': Icons.dashboard_outlined,
@@ -458,22 +459,33 @@ class _MainShellState extends State<MainShell> {
     final destinations = _destinations;
     if (_index >= destinations.length) _index = 0;
     final title = destinations[_index];
-    final wide = MediaQuery.sizeOf(context).width >= 900;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final wide = screenWidth >= 900;
+    final compact = screenWidth < 600;
+    final hasOverflowDestinations = destinations.length > 5;
+    final bottomDestinations = hasOverflowDestinations
+        ? [...destinations.take(4), 'Plus']
+        : destinations;
+    final bottomSelectedIndex =
+        hasOverflowDestinations && _index >= 4 ? 4 : _index;
     final body = _bodyFor(title);
     return Scaffold(
+      key: _scaffoldKey,
       appBar: AppBar(
         title: Text(title),
         actions: [
           Padding(
-            padding: const EdgeInsets.only(right: 12),
+            padding: EdgeInsets.only(right: compact ? 12 : 16),
             child: Row(
               children: [
                 CircleAvatar(
                   radius: 17,
                   child: Text(widget.account.fullName.characters.first),
                 ),
-                const SizedBox(width: 8),
-                Text(widget.account.fullName),
+                if (!compact) ...[
+                  const SizedBox(width: 8),
+                  Text(widget.account.fullName),
+                ],
               ],
             ),
           ),
@@ -482,14 +494,16 @@ class _MainShellState extends State<MainShell> {
       drawer: wide
           ? null
           : Drawer(
-              child: SafeArea(child: _navigation(destinations, vertical: true)),
+              child: SafeArea(
+                child: _navigation(destinations, closeDrawerOnSelect: true),
+              ),
             ),
       body: Row(
         children: [
           if (wide)
             SizedBox(
               width: 230,
-              child: _navigation(destinations, vertical: true),
+              child: _navigation(destinations),
             ),
           Expanded(
             child: Padding(
@@ -502,19 +516,37 @@ class _MainShellState extends State<MainShell> {
       bottomNavigationBar: wide
           ? null
           : NavigationBar(
-              selectedIndex: _index,
-              onDestinationSelected: (value) => setState(() => _index = value),
-              destinations: destinations.take(5).map((name) {
+              selectedIndex: bottomSelectedIndex,
+              onDestinationSelected: (value) {
+                if (hasOverflowDestinations && value == 4) {
+                  _scaffoldKey.currentState?.openDrawer();
+                  return;
+                }
+                setState(() => _index = value);
+              },
+              destinations: bottomDestinations.map((name) {
+                final label = screenWidth < 360
+                    ? switch (name) {
+                        'Tableau de bord' => 'Accueil',
+                        'Commandes' => 'Cmdes',
+                        _ => name,
+                      }
+                    : name;
                 return NavigationDestination(
-                  icon: Icon(_titles[name]),
-                  label: name,
+                  icon: Icon(
+                    name == 'Plus' ? Icons.more_horiz : _titles[name],
+                  ),
+                  label: label,
                 );
               }).toList(),
             ),
     );
   }
 
-  Widget _navigation(List<String> destinations, {required bool vertical}) {
+  Widget _navigation(
+    List<String> destinations, {
+    bool closeDrawerOnSelect = false,
+  }) {
     return ListView(
       children: [
         const SizedBox(height: 12),
@@ -528,8 +560,12 @@ class _MainShellState extends State<MainShell> {
               borderRadius: BorderRadius.circular(10),
             ),
             onTap: () {
-              setState(() => _index = i);
-              if (Scaffold.of(context).hasDrawer) Navigator.pop(context);
+              setState(() {
+                _index = i;
+              });
+              if (closeDrawerOnSelect) {
+                _scaffoldKey.currentState?.closeDrawer();
+              }
             },
           ),
         const Divider(),

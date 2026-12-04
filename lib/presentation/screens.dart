@@ -195,12 +195,12 @@ class _OrdersScreenState extends State<OrdersScreen> {
   @override
   void initState() {
     super.initState();
-    _reload();
+    _future = widget.repository.orders();
   }
 
-  void _reload() {
-    setState(() => _future = widget.repository.orders());
-  }
+  void _reload() => setState(() {
+    _future = widget.repository.orders();
+  });
 
   Future<void> _assignCourier(CustomerOrder order) async {
     final courier = await showDialog<StaffAccount>(
@@ -259,16 +259,15 @@ class _OrdersScreenState extends State<OrdersScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final compact = MediaQuery.sizeOf(context).width < 360;
     return Column(
       children: [
-        Row(
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          runSpacing: 8,
           children: [
-            Expanded(
-              child: Text(
-                'Commandes',
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-            ),
+            Text('Commandes', style: Theme.of(context).textTheme.headlineSmall),
             if (canUse(widget.account.role, AppFeature.createOrder))
               FilledButton.icon(
                 onPressed: () => showDialog<void>(
@@ -289,6 +288,26 @@ class _OrdersScreenState extends State<OrdersScreen> {
           child: FutureBuilder<List<CustomerOrder>>(
             future: _future,
             builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Impossible de charger les commandes : '
+                        '${snapshot.error}',
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 8),
+                      FilledButton.icon(
+                        onPressed: _reload,
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Réessayer'),
+                      ),
+                    ],
+                  ),
+                );
+              }
               if (!snapshot.hasData) {
                 return const Center(child: CircularProgressIndicator());
               }
@@ -305,9 +324,18 @@ class _OrdersScreenState extends State<OrdersScreen> {
                       leading: CircleAvatar(
                         child: Text(order.tableNumber?.toString() ?? 'E'),
                       ),
-                      title: Text(order.number),
+                      title: Text(
+                        order.number,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: compact
+                            ? Theme.of(context).textTheme.bodySmall
+                            : null,
+                      ),
                       subtitle: Text(
                         '${order.type.label} • ${order.status.label} • ${formatMoney(order.totals.total)}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                       ),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,

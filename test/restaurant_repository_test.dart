@@ -4,6 +4,7 @@ import 'package:resto_gestion/data/local/app_database.dart';
 import 'package:resto_gestion/data/restaurant_repository.dart';
 import 'package:resto_gestion/domain/enums.dart';
 import 'package:resto_gestion/domain/models.dart';
+import 'package:resto_gestion/domain/order_rules.dart';
 
 void main() {
   test('isole les catalogues et suit une livraison assignée', () async {
@@ -95,6 +96,133 @@ void main() {
     expect(
       (await repository.orders()).map((order) => order.id),
       isNot(contains(orderId)),
+    );
+  });
+
+  test('valide les tables et permet d’encaisser une livraison terminée', () async {
+    final database = AppDatabase(NativeDatabase.memory());
+    addTearDown(database.close);
+    final repository = RestaurantRepository(database);
+    final restaurant = await repository.authenticate(
+      'restaurant',
+      'Restaurant123!',
+    );
+    expect(restaurant, isNotNull);
+    await repository.startSession(restaurant!);
+
+    final product = (await repository.catalog()).first;
+    final line = OrderDraftLine(
+      menuItemId: product.id,
+      name: product.name,
+      unitPrice: product.price,
+      quantity: 1,
+    );
+    final freeTable = (await repository.tables()).firstWhere(
+      (table) => table.status == TableStatus.free,
+    );
+
+    await expectLater(
+      repository.createOrder(
+        author: restaurant,
+        type: OrderType.dineIn,
+        tableId: null,
+        lines: [line],
+        discountPercent: 0,
+        notes: '',
+        customerName: '',
+        deliveryAddress: '',
+      ),
+      throwsArgumentError,
+    );
+    await expectLater(
+      repository.createOrder(
+        author: restaurant,
+        type: OrderType.delivery,
+        tableId: null,
+        lines: [line],
+        discountPercent: 0,
+        notes: '',
+        customerName: 'Client',
+        deliveryAddress: '',
+      ),
+      throwsArgumentError,
+    );
+
+    final dineInOrderId = await repository.createOrder(
+      author: restaurant,
+      type: OrderType.dineIn,
+      tableId: freeTable.id,
+      lines: [line],
+      discountPercent: 0,
+      notes: '',
+      customerName: '',
+      deliveryAddress: '',
+    );
+    expect(
+      (await repository.tables())
+          .singleWhere((table) => table.id == freeTable.id)
+          .status,
+      TableStatus.occupied,
+    );
+    await expectLater(
+      repository.createOrder(
+        author: restaurant,
+        type: OrderType.dineIn,
+        tableId: freeTable.id,
+        lines: [line],
+        discountPercent: 0,
+        notes: '',
+        customerName: '',
+        deliveryAddress: '',
+      ),
+      throwsStateError,
+    );
+    await repository.transitionOrder(dineInOrderId, OrderStatus.cancelled);
+    expect(
+      (await repository.tables())
+          .singleWhere((table) => table.id == freeTable.id)
+          .status,
+      TableStatus.free,
+    );
+
+    final deliveryOrderId = await repository.createOrder(
+      author: restaurant,
+      type: OrderType.delivery,
+      tableId: null,
+      lines: [line],
+      discountPercent: 0,
+      notes: '',
+      customerName: 'Client',
+      deliveryAddress: '10 avenue des Tests',
+    );
+    await repository.transitionOrder(deliveryOrderId, OrderStatus.confirmed);
+    await repository.transitionOrder(deliveryOrderId, OrderStatus.preparing);
+    await repository.transitionOrder(deliveryOrderId, OrderStatus.ready);
+    final courier = await repository.authenticate('livreur', 'Livreur123!');
+    expect(courier, isNotNull);
+    await repository.assignCourier(deliveryOrderId, courier!.id);
+    await repository.startSession(courier);
+    await repository.transitionOrder(deliveryOrderId, OrderStatus.delivered);
+
+    await repository.startSession(restaurant);
+    final deliveredOrder = await repository.orderById(deliveryOrderId);
+    expect(deliveredOrder, isNotNull);
+    expect(
+      OrderWorkflow.canTakePayment(deliveredOrder!.status),
+      isTrue,
+    );
+    final cashier = await repository.authenticate('caissier', 'Caisse123!');
+    expect(cashier, isNotNull);
+    await repository.startSession(cashier!);
+    await repository.takePayment(
+      order: deliveredOrder,
+      method: PaymentMethod.cash,
+      amount: deliveredOrder.totals.remaining,
+      cashier: cashier,
+    );
+    expect(
+      (await repository.orderById(deliveryOrderId))?.status,
+      OrderStatus.paid,
     );
   });
 }

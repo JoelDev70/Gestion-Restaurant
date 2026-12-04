@@ -29,6 +29,7 @@ class _CreateOrderDialogState extends State<CreateOrderDialog> {
   final notes = TextEditingController();
   final discount = TextEditingController(text: '0');
   final lines = <OrderDraftLine>[];
+  late final Future<List<dynamic>> _orderData;
 
   @override
   void initState() {
@@ -41,6 +42,10 @@ class _CreateOrderDialogState extends State<CreateOrderDialog> {
           ? widget.account.fullName
           : '',
     );
+    _orderData = Future.wait([
+      widget.repository.catalog(),
+      widget.repository.tables(),
+    ]);
   }
 
   @override
@@ -103,6 +108,7 @@ class _CreateOrderDialogState extends State<CreateOrderDialog> {
   @override
   Widget build(BuildContext context) {
     final isCustomer = widget.account.role == UserRole.customer;
+    final compact = MediaQuery.sizeOf(context).width < 560;
     final orderTypes = isCustomer
         ? [OrderType.delivery, OrderType.takeaway]
         : OrderType.values;
@@ -110,12 +116,21 @@ class _CreateOrderDialogState extends State<CreateOrderDialog> {
       title: const Text('Nouvelle commande'),
       content: SizedBox(
         width: 620,
-        child: FutureBuilder(
-          future: Future.wait([widget.repository.catalog(), widget.repository.tables()]),
+        child: FutureBuilder<List<dynamic>>(
+          future: _orderData,
           builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return Text(
+                'Impossible de charger le menu et les tables : '
+                '${snapshot.error}',
+              );
+            }
             if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
             final catalog = (snapshot.data![0] as List<CatalogItem>).where((i) => i.available).toList();
             final tables = snapshot.data![1] as List<DiningTable>;
+            final freeTables = tables
+                .where((table) => table.status == TableStatus.free)
+                .toList();
             final total = OrderTotals.compute(
               lines: lines.map((line) => line.toLine()).toList(),
               discountPercent: double.tryParse(discount.text) ?? 0,
@@ -126,30 +141,57 @@ class _CreateOrderDialogState extends State<CreateOrderDialog> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  SegmentedButton<OrderType>(
-                    segments: orderTypes
-                        .map((item) => ButtonSegment(value: item, label: Text(item.label)))
-                        .toList(),
-                    selected: {type},
-                    onSelectionChanged: (value) => setState(() => type = value.first),
-                  ),
+                  if (compact)
+                    DropdownButtonFormField<OrderType>(
+                      initialValue: type,
+                      decoration: const InputDecoration(labelText: 'Type de commande'),
+                      items: orderTypes
+                          .map(
+                            (item) => DropdownMenuItem(
+                              value: item,
+                              child: Text(item.label),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (value) {
+                        if (value != null) setState(() => type = value);
+                      },
+                    )
+                  else
+                    SegmentedButton<OrderType>(
+                      segments: orderTypes
+                          .map(
+                            (item) => ButtonSegment(
+                              value: item,
+                              label: Text(item.label),
+                            ),
+                          )
+                          .toList(),
+                      selected: {type},
+                      onSelectionChanged: (value) =>
+                          setState(() => type = value.first),
+                    ),
                   const SizedBox(height: 12),
                   if (type == OrderType.dineIn)
-                    DropdownButtonFormField<int>(
-                      initialValue: tableId,
-                      decoration: const InputDecoration(
-                        labelText: 'Table',
-                        border: OutlineInputBorder(),
-                      ),
-                      items: tables
-                          .where((table) => table.status == TableStatus.free)
-                          .map((table) => DropdownMenuItem(
-                                value: table.id,
-                                child: Text('Table ${table.number}'),
-                              ))
-                          .toList(),
-                      onChanged: (value) => setState(() => tableId = value),
-                    )
+                    freeTables.isEmpty
+                        ? const Text('Aucune table libre.')
+                        : DropdownButtonFormField<int>(
+                            initialValue: tableId,
+                            decoration: const InputDecoration(
+                              labelText: 'Table',
+                              border: OutlineInputBorder(),
+                            ),
+                            items: freeTables
+                                .map(
+                                  (table) => DropdownMenuItem(
+                                    value: table.id,
+                                    child: Text('Table ${table.number}'),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (value) =>
+                                setState(() => tableId = value),
+                          )
                   else
                     TextField(
                       controller: customer,
@@ -175,21 +217,35 @@ class _CreateOrderDialogState extends State<CreateOrderDialog> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: catalog
-                        .take(14)
-                        .map(
-                          (item) => ActionChip(
-                            label: Text(
-                              '${item.name} • ${formatMoney(item.price)}',
+                  if (compact)
+                    for (final item in catalog)
+                      ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          item.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(formatMoney(item.price)),
+                        trailing: const Icon(Icons.add_circle_outline),
+                        onTap: () => _addItem(item),
+                      )
+                  else
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: catalog
+                          .map(
+                            (item) => ActionChip(
+                              label: Text(
+                                '${item.name} • ${formatMoney(item.price)}',
+                              ),
+                              onPressed: () => _addItem(item),
                             ),
-                            onPressed: () => _addItem(item),
-                          ),
-                        )
-                        .toList(),
-                  ),
+                          )
+                          .toList(),
+                    ),
                   for (var i = 0; i < lines.length; i++)
                     ListTile(
                       contentPadding: EdgeInsets.zero,
@@ -259,6 +315,11 @@ class _CreateOrderDialogState extends State<CreateOrderDialog> {
         FilledButton(
           onPressed: () async {
             try {
+              if (type == OrderType.dineIn && tableId == null) {
+                throw ArgumentError(
+                  'Choisissez une table libre pour une commande sur place.',
+                );
+              }
               await widget.repository.createOrder(
                 author: widget.account,
                 type: type,

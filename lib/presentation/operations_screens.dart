@@ -5,9 +5,15 @@ import '../core/format/money_format.dart';
 import '../data/restaurant_repository.dart';
 import '../domain/enums.dart';
 import '../domain/models.dart';
+import '../domain/order_rules.dart';
+import '../domain/permissions.dart';
 
 class PaymentsScreen extends StatefulWidget {
-  const PaymentsScreen({super.key, required this.repository, required this.account});
+  const PaymentsScreen({
+    super.key,
+    required this.repository,
+    required this.account,
+  });
   final RestaurantRepository repository;
   final StaffAccount account;
   @override
@@ -18,12 +24,19 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<List<dynamic>>(
-      future: Future.wait([widget.repository.orders(), widget.repository.payments()]),
+      future: Future.wait([
+        widget.repository.orders(),
+        widget.repository.payments(),
+      ]),
       builder: (context, snapshot) {
-        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
         final orders = snapshot.data![0] as List<CustomerOrder>;
-        final payable = orders.where((order) =>
-            order.status == OrderStatus.ready || order.status == OrderStatus.served).toList();
+        final payable = orders
+            .where((order) => OrderWorkflow.canTakePayment(order.status))
+            .toList();
+        final canPay = canUse(widget.account.role, AppFeature.paymentsWrite);
         final payments = snapshot.data![1] as List<PaymentRecord>;
         return ListView(
           children: [
@@ -35,10 +48,12 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
                   subtitle: Text(
                     'Restant : ${formatMoney(order.totals.remaining)}',
                   ),
-                  trailing: FilledButton(
-                    onPressed: () => _pay(order),
-                    child: const Text('Encaisser'),
-                  ),
+                  trailing: canPay
+                      ? FilledButton(
+                          onPressed: () => _pay(order),
+                          child: const Text('Encaisser'),
+                        )
+                      : null,
                 ),
               ),
             const SizedBox(height: 16),
@@ -47,7 +62,9 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
               Card(
                 child: ListTile(
                   leading: const Icon(Icons.receipt_long),
-                  title: Text('${payment.orderNumber} • ${formatMoney(payment.amount)}'),
+                  title: Text(
+                    '${payment.orderNumber} • ${formatMoney(payment.amount)}',
+                  ),
                   subtitle: Text(
                     '${payment.method.label} • ${payment.cashierName} • ${formatDateTime(payment.createdAt)}',
                   ),
@@ -75,10 +92,12 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
               DropdownButtonFormField<PaymentMethod>(
                 initialValue: method,
                 items: PaymentMethod.values
-                    .map((item) => DropdownMenuItem(
-                          value: item,
-                          child: Text(item.label),
-                        ))
+                    .map(
+                      (item) => DropdownMenuItem(
+                        value: item,
+                        child: Text(item.label),
+                      ),
+                    )
                     .toList(),
                 onChanged: (value) => setDialogState(() => method = value!),
               ),
@@ -107,9 +126,8 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
                   setState(() {});
                 } catch (error) {
                   if (!dialogContext.mounted) return;
-                  ScaffoldMessenger.of(dialogContext).showSnackBar(
-                    SnackBar(content: Text(error.toString())),
-                  );
+                  ScaffoldMessenger.of(dialogContext)
+                      .showSnackBar(SnackBar(content: Text(error.toString())));
                 }
               },
               child: const Text('Valider'),
@@ -122,7 +140,11 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
 }
 
 class StockScreen extends StatefulWidget {
-  const StockScreen({super.key, required this.repository, required this.account});
+  const StockScreen({
+    super.key,
+    required this.repository,
+    required this.account,
+  });
   final RestaurantRepository repository;
   final StaffAccount account;
   @override
@@ -135,7 +157,9 @@ class _StockScreenState extends State<StockScreen> {
     return FutureBuilder<List<IngredientStock>>(
       future: widget.repository.stock(),
       builder: (context, snapshot) {
-        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
         final stock = snapshot.data!;
         return ListView(
           children: [
@@ -179,11 +203,18 @@ class _StockScreenState extends State<StockScreen> {
             children: [
               SegmentedButton<StockDirection>(
                 segments: const [
-                  ButtonSegment(value: StockDirection.inbound, label: Text('Entrée')),
-                  ButtonSegment(value: StockDirection.outbound, label: Text('Sortie')),
+                  ButtonSegment(
+                    value: StockDirection.inbound,
+                    label: Text('Entrée'),
+                  ),
+                  ButtonSegment(
+                    value: StockDirection.outbound,
+                    label: Text('Sortie'),
+                  ),
                 ],
                 selected: {direction},
-                onSelectionChanged: (value) => setDialogState(() => direction = value.first),
+                onSelectionChanged: (value) =>
+                    setDialogState(() => direction = value.first),
               ),
               TextField(
                 controller: quantity,
@@ -197,7 +228,10 @@ class _StockScreenState extends State<StockScreen> {
             ],
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Annuler')),
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Annuler'),
+            ),
             FilledButton(
               onPressed: () async {
                 final amount = double.tryParse(quantity.text);
@@ -234,25 +268,63 @@ class _ReportsScreenState extends State<ReportsScreen> {
     return FutureBuilder<List<CustomerOrder>>(
       future: widget.repository.orders(),
       builder: (context, snapshot) {
-        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
-        final paid = snapshot.data!.where((order) => order.status == OrderStatus.paid).toList();
-        final revenue = paid.fold<double>(0, (sum, order) => sum + order.totals.total);
-        final spots = paid.reversed.take(7).toList().asMap().entries.map(
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        final paid = snapshot.data!
+            .where((order) => order.status == OrderStatus.paid)
+            .toList();
+        final revenue = paid.fold<double>(
+          0,
+          (sum, order) => sum + order.totals.total,
+        );
+        final spots = paid.reversed
+            .take(7)
+            .toList()
+            .asMap()
+            .entries
+            .map(
               (entry) => FlSpot(entry.key.toDouble(), entry.value.totals.total),
-            ).toList();
+            )
+            .toList();
         return ListView(
           children: [
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(18),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: [
-                    _metric('Chiffre d’affaires', formatMoney(revenue)),
-                    _metric('Commandes payées', '${paid.length}'),
-                    _metric('Ticket moyen',
-                        formatMoney(paid.isEmpty ? 0 : revenue / paid.length)),
-                  ],
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final metricWidth = constraints.maxWidth < 520
+                        ? (constraints.maxWidth - 12) / 2
+                        : 180.0;
+                    return Wrap(
+                      alignment: WrapAlignment.spaceAround,
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: [
+                        SizedBox(
+                          width: metricWidth,
+                          child: _metric(
+                            'Chiffre d’affaires',
+                            formatMoney(revenue),
+                          ),
+                        ),
+                        SizedBox(
+                          width: metricWidth,
+                          child: _metric('Commandes payées', '${paid.length}'),
+                        ),
+                        SizedBox(
+                          width: metricWidth,
+                          child: _metric(
+                            'Ticket moyen',
+                            formatMoney(
+                              paid.isEmpty ? 0 : revenue / paid.length,
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
                 ),
               ),
             ),
@@ -287,11 +359,14 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   Widget _metric(String label, String value) => Column(
-        children: [
-          Text(value, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-          Text(label),
-        ],
-      );
+    children: [
+      Text(
+        value,
+        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+      ),
+      Text(label),
+    ],
+  );
 }
 
 class UsersScreen extends StatelessWidget {
@@ -302,18 +377,26 @@ class UsersScreen extends StatelessWidget {
     return FutureBuilder<List<StaffAccount>>(
       future: repository.users(),
       builder: (context, snapshot) {
-        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
         return ListView(
-          children: snapshot.data!.map((user) => Card(
-                child: ListTile(
-                  leading: CircleAvatar(child: Text(user.fullName.characters.first)),
-                  title: Text(user.fullName),
-                  subtitle: Text('${user.username} • ${user.role.label}'),
-                  trailing: Chip(
-                    label: Text(user.active ? 'Actif' : 'Inactif'),
+          children: snapshot.data!
+              .map(
+                (user) => Card(
+                  child: ListTile(
+                    leading: CircleAvatar(
+                      child: Text(user.fullName.characters.first),
+                    ),
+                    title: Text(user.fullName),
+                    subtitle: Text('${user.username} • ${user.role.label}'),
+                    trailing: Chip(
+                      label: Text(user.active ? 'Actif' : 'Inactif'),
+                    ),
                   ),
                 ),
-              )).toList(),
+              )
+              .toList(),
         );
       },
     );
@@ -328,7 +411,9 @@ class SettingsScreen extends StatelessWidget {
     return FutureBuilder<VenueProfile>(
       future: repository.venue(),
       builder: (context, snapshot) {
-        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
         final venue = snapshot.data!;
         return ListView(
           children: [
@@ -336,7 +421,9 @@ class SettingsScreen extends StatelessWidget {
               child: ListTile(
                 leading: const Icon(Icons.store),
                 title: Text(venue.restaurantName),
-                subtitle: Text('${venue.address}, ${venue.city}\n${venue.phone}'),
+                subtitle: Text(
+                  '${venue.address}, ${venue.city}\n${venue.phone}',
+                ),
               ),
             ),
             Card(
@@ -350,7 +437,9 @@ class SettingsScreen extends StatelessWidget {
               child: ListTile(
                 leading: Icon(Icons.info_outline),
                 title: Text('Mode démonstration'),
-                subtitle: Text('Les données sont enregistrées localement sur cet appareil.'),
+                subtitle: Text(
+                  'Les données sont enregistrées localement sur cet appareil.',
+                ),
               ),
             ),
           ],
